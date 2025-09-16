@@ -1,0 +1,25 @@
+{
+  "name": "mcp-server-firecrawl-local",
+  "version": "1.0.0",
+  "description": "MCP server for self-hosted Firecrawl instance",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "dev": "npm run build && node dist/index.js",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "axios": "^1.7.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  },
+  "keywords": ["mcp", "firecrawl", "self-hosted", "web-scraping"],
+  "author": "Self-Hosted Firecrawl MCP",
+  "license": "MIT"
+}

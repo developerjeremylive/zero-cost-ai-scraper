@@ -1,0 +1,108 @@
+# SearXNG Configuration for Zero-Cost AI Scraper
+# Privacy-focused meta search engine configuration
+
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Zero-Cost AI Scraper Search"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+  enable_metrics: false
+
+brand:
+  new_issue_url: https://github.com/searxng/searxng/issues/new
+  docs_url: https://docs.searxng.org/
+  public_instances: https://searx.space
+  wiki_url: https://github.com/searxng/searxng/wiki
+  issue_url: https://github.com/searxng/searxng/issues
+
+search:
+  safe_search: 0
+  autocomplete: "google"
+  default_lang: "en"
+  max_page: 5
+  formats:
+    - html
+    - json
+  results_on_new_tab: false
+  default_category: "general"
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "b3f8fc7b2d151e679989620bb6bdb2884256b0b4ca9a780a3515ac44ade5dd30"
+  base_url: false
+  image_proxy: false
+  http_protocol_version: "1.0"
+  method: "POST"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-XSS-Protection: 1; mode=block
+    X-Download-Options: noopen
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+ui:
+  static_use_hash: false
+  default_locale: ""
+  query_in_title: false
+  infinite_scroll: false
+  center_alignment: false
+  cache_url: https://web.archive.org/web/
+  default_theme: simple
+  theme_args:
+    simple_style: auto
+
+redis:
+  url: redis://redis-searxng:6379/0
+
+outgoing:
+  request_timeout: 30.0
+  useragent_suffix: ""
+  pool_connections: 200
+  pool_maxsize: 50
+  enable_http2: true
+  max_request_timeout: 30.0
+  retries: 1
+  soft_max_redirects: 3
+
+engines:
+  # Optimized for scrapable content
+  - name: google
+    engine: google
+    shortcut: go
+    categories: [general, web]
+    disabled: false
+    use_mobile_ui: false
+
+  - name: bing
+    engine: bing
+    shortcut: bi
+    categories: [general, web]
+    disabled: false
+
+  - name: brave
+    engine: brave
+    shortcut: br
+    categories: [general, web]
+    disabled: false
+
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    categories: [general, web]
+    disabled: false
+
+  - name: startpage
+    engine: startpage
+    shortcut: sp
+    categories: [general, web]
+    disabled: false
+
+  - name: wikipedia
+    engine: wikipedia
+    shortcut: wp
+    categories: [general, web]
+    disabled: false

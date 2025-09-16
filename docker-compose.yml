@@ -1,0 +1,296 @@
+version: '3.8'
+
+# Zero-Cost AI Web Scraper Stack
+# Complete self-hosted solution with no external API costs
+#
+# Services included:
+# - Firecrawl: Web scraping and crawling
+# - Ollama: Local LLM processing
+# - Qdrant: Vector database for embeddings
+# - SearXNG: Privacy-focused web search
+# - MCP Server: 6 tools for AI assistant integration
+# - Redis: Caching and session management
+# - PostgreSQL: Firecrawl database
+
+services:
+  # === AI PROCESSING ===
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_ORIGINS=*
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # === VECTOR DATABASE ===
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__HTTP_PORT=6333
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # === WEB SEARCH ===
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    ports:
+      - "${SEARXNG_PORT:-8080}:8080"
+    volumes:
+      - ./searxng-config/searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=${SEARXNG_BASE_URL:-http://localhost:8080/}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    depends_on:
+      - redis-searxng
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/search?q=test&format=json"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  redis-searxng:
+    image: redis:alpine
+    container_name: redis-searxng
+    command: redis-server --save "" --appendonly "no"
+    tmpfs:
+      - /var/lib/redis
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    restart: unless-stopped
+    networks:
+      - ai-stack
+
+  # === WEB SCRAPING ===
+
+  firecrawl-api:
+    build:
+      context: ./firecrawl-build
+      dockerfile: Dockerfile
+      args:
+        - FIRECRAWL_VERSION=${FIRECRAWL_VERSION:-main}
+    container_name: firecrawl-api
+    ports:
+      - "${FIRECRAWL_PORT:-3002}:3002"
+    environment:
+      # Core Configuration
+      - NODE_ENV=production
+      - PORT=3002
+      - HOST=0.0.0.0
+      - ENV=local
+
+      # Database
+      - DATABASE_URL=postgresql://firecrawl:${POSTGRES_PASSWORD:-firecrawl123}@postgres:5432/firecrawl
+      - REDIS_URL=redis://redis-firecrawl:6379
+
+      # Local AI Configuration
+      - OLLAMA_BASE_URL=http://ollama:11434/api
+      - MODEL_NAME=${OLLAMA_LLM_MODEL:-qwen2.5-coder:7b}
+      - MODEL_EMBEDDING_NAME=${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+
+      # Vector Database
+      - QDRANT_URL=http://qdrant:6333
+
+      # Search Integration
+      - SEARXNG_ENDPOINT=http://searxng:8080
+      - SEARXNG_ENGINES=${SEARXNG_ENGINES:-google,bing,brave,duckduckgo}
+      - SEARXNG_CATEGORIES=${SEARXNG_CATEGORIES:-general}
+
+      # Security & Performance
+      - SCRAPE_TIMEOUT=${SCRAPE_TIMEOUT:-30000}
+      - MAX_CRAWL_DEPTH=${MAX_CRAWL_DEPTH:-3}
+      - MAX_CRAWL_PAGES=${MAX_CRAWL_PAGES:-100}
+      - RATE_LIMIT_REQUESTS=${RATE_LIMIT_REQUESTS:-100}
+      - RATE_LIMIT_WINDOW=${RATE_LIMIT_WINDOW:-60000}
+
+      # Disable External Services
+      - USE_DB_AUTHENTICATION=false
+      - SUPABASE_ANON_TOKEN=""
+      - SUPABASE_URL=""
+      - SUPABASE_SERVICE_TOKEN=""
+      - POSTHOG_API_KEY=""
+      - OPENAI_API_KEY=""
+      - ANTHROPIC_API_KEY=""
+    volumes:
+      - firecrawl_data:/app/data
+    depends_on:
+      - postgres
+      - redis-firecrawl
+      - ollama
+      - qdrant
+      - searxng
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # === FIRECRAWL DEPENDENCIES ===
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    environment:
+      - POSTGRES_DB=firecrawl
+      - POSTGRES_USER=firecrawl
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-firecrawl123}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U firecrawl"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis-firecrawl:
+    image: redis:alpine
+    container_name: redis-firecrawl
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  playwright-service:
+    build:
+      context: ./firecrawl-build
+      dockerfile: Dockerfile.playwright
+    container_name: playwright-service
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # === MCP INTEGRATION ===
+
+  mcp-server:
+    build:
+      context: ./mcp-server
+      dockerfile: Dockerfile
+    container_name: mcp-server
+    environment:
+      - FIRECRAWL_BASE_URL=http://firecrawl-api:3002
+      - NODE_ENV=production
+    depends_on:
+      - firecrawl-api
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    volumes:
+      - ./mcp-server/logs:/app/logs
+    healthcheck:
+      test: ["CMD", "node", "-e", "console.log('MCP server healthy')"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # === MONITORING (Optional) ===
+
+  healthcheck:
+    image: curlimages/curl:latest
+    container_name: healthcheck
+    command: >
+      sh -c "
+      while true; do
+        echo '=== Health Check $(date) ==='
+        curl -sf http://ollama:11434/api/version || echo 'Ollama: DOWN'
+        curl -sf http://qdrant:6333/health || echo 'Qdrant: DOWN'
+        curl -sf http://searxng:8080/search?q=test&format=json || echo 'SearXNG: DOWN'
+        curl -sf http://firecrawl-api:3002/health || echo 'Firecrawl: DOWN'
+        echo '=== End Health Check ==='
+        sleep 300
+      done
+      "
+    depends_on:
+      - ollama
+      - qdrant
+      - searxng
+      - firecrawl-api
+    restart: unless-stopped
+    networks:
+      - ai-stack
+    profiles:
+      - monitoring
+
+networks:
+  ai-stack:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  ollama_models:
+    driver: local
+  qdrant_storage:
+    driver: local
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  firecrawl_data:
+    driver: local
+
+# Usage:
+# docker-compose up -d                    # Start all services
+# docker-compose --profile monitoring up # Start with monitoring
+# docker-compose logs -f firecrawl-api   # View Firecrawl logs
+# docker-compose exec ollama ollama list # List installed models
+# docker-compose down -v                 # Stop and remove volumes

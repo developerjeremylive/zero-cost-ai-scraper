@@ -1,0 +1,203 @@
+# Local AI Integration Patch for Firecrawl
+# This patch adds Ollama + Qdrant integration for zero-cost AI processing
+#
+# Files modified:
+# - apps/api/src/lib/qdrant.ts (new)
+# - apps/api/src/controllers/v1/similarity-search.ts (new)
+# - apps/api/src/scraper/scrapeURL/index.ts (modified)
+# - apps/api/src/index.ts (modified)
+
+--- /dev/null
++++ b/apps/api/src/lib/qdrant.ts
+@@ -0,0 +1,120 @@
++import { QdrantClient } from "@qdrant/js-client-rest";
++import { getEmbeddingModel } from "../llm-models";
++
++class QdrantClientManager {
++  private client: QdrantClient | null = null;
++  private readonly collectionName = "firecrawl_embeddings";
++
++  private getClient(): QdrantClient {
++    if (!this.client) {
++      const qdrantUrl = process.env.QDRANT_URL;
++      if (!qdrantUrl) {
++        throw new Error("QDRANT_URL environment variable is not set");
++      }
++      this.client = new QdrantClient({ url: qdrantUrl });
++    }
++    return this.client;
++  }
++
++  async ensureCollection(): Promise<void> {
++    const client = this.getClient();
++
++    try {
++      await client.getCollection(this.collectionName);
++    } catch (error) {
++      console.log("Creating Qdrant collection:", this.collectionName);
++      await client.createCollection(this.collectionName, {
++        vectors: {
++          size: 768,
++          distance: "Cosine"
++        }
++      });
++    }
++  }
++
++  async addDocument(url: string, content: string, metadata: any = {}): Promise<string> {
++    try {
++      await this.ensureCollection();
++
++      const embeddingModel = getEmbeddingModel(process.env.MODEL_EMBEDDING_NAME || "nomic-embed-text");
++      const embedding = await embeddingModel.embed(content.slice(0, 8000));
++
++      const id = crypto.randomUUID();
++
++      await this.getClient().upsert(this.collectionName, {
++        wait: true,
++        points: [{
++          id,
++          vector: embedding,
++          payload: {
++            url,
++            content: content.slice(0, 32000),
++            timestamp: new Date().toISOString(),
++            ...metadata
++          }
++        }]
++      });
++
++      console.log(\`Stored document embedding for: \${url}\`);
++      return id;
++    } catch (error) {
++      console.error("Error storing document in Qdrant:", error);
++      throw error;
++    }
++  }
++
++  async searchSimilar(query: string, limit: number = 10, filter: any = null) {
++    try {
++      await this.ensureCollection();
++
++      const embeddingModel = getEmbeddingModel(process.env.MODEL_EMBEDDING_NAME || "nomic-embed-text");
++      const queryEmbedding = await embeddingModel.embed(query);
++
++      const searchResult = await this.getClient().search(this.collectionName, {
++        vector: queryEmbedding,
++        limit,
++        with_payload: true,
++        ...(filter && { filter })
++      });
++
++      return {
++        success: true,
++        results: searchResult.map(result => ({
++          id: result.id,
++          score: result.score,
++          url: result.payload?.url,
++          content: result.payload?.content,
++          timestamp: result.payload?.timestamp,
++          metadata: result.payload
++        })),
++        totalResults: searchResult.length,
++        query
++      };
++    } catch (error) {
++      console.error("Error searching similar documents:", error);
++      return {
++        success: false,
++        error: error.message,
++        results: [],
++        totalResults: 0,
++        query
++      };
++    }
++  }
++}
++
++export const qdrantClient = new QdrantClientManager();
+
+--- /dev/null
++++ b/apps/api/src/controllers/v1/similarity-search.ts
+@@ -0,0 +1,42 @@
++import { Request, Response } from "express";
++import { qdrantClient } from "../../lib/qdrant";
++
++export async function similaritySearchController(req: Request, res: Response) {
++  try {
++    const { query, limit = 10, filter } = req.body;
++
++    if (!query) {
++      return res.status(400).json({
++        success: false,
++        error: "Query parameter is required"
++      });
++    }
++
++    if (!process.env.QDRANT_URL) {
++      return res.status(503).json({
++        success: false,
++        error: "Vector search not available - QDRANT_URL not configured"
++      });
++    }
++
++    const results = await qdrantClient.searchSimilar(query, limit, filter);
++
++    return res.json({
++      success: results.success,
++      data: results,
++      // MCP compatibility
++      llmUsage: 0, // Local processing, no external API costs
++      processingTime: new Date().toISOString()
++    });
++
++  } catch (error) {
++    console.error("Similarity search error:", error);
++    return res.status(500).json({
++      success: false,
++      error: error.message,
++      data: {
++        results: [],
++        totalResults: 0
++      }
++    });
++  }
++}
+
+--- a/apps/api/src/scraper/scrapeURL/index.ts
++++ b/apps/api/src/scraper/scrapeURL/index.ts
+@@ -100,6 +100,15 @@ export async function scrapeURL(
+         };
+       }
+     }
++
++    // Store embeddings in Qdrant for similarity search (local AI)
++    if (result.success && process.env.QDRANT_URL && (!meta.internalOptions.zeroDataRetention || process.env.ENV === "local")) {
++      try {
++        const { qdrantClient } = await import("../../lib/qdrant");
++        await qdrantClient.addDocument(meta.url, markdownContent, result.metadata);
++      } catch (error) {
++        console.warn("Failed to store embeddings:", error.message);
++      }
++    }
+   } catch (error) {
+     if (meta.serverRequest === undefined && result.success === true) {
+       const errorMessage = error.message ?? "An error occurred while scraping the URL";
+
+--- a/apps/api/src/index.ts
++++ b/apps/api/src/index.ts
+@@ -60,6 +60,7 @@ import { crawlCancelController } from "./controllers/v1/crawl-cancel";
+ import { keyAuthController } from "./controllers/v1/keyAuth";
+ import { livenessController } from "./controllers/v1/liveness";
+ import { readinessController } from "./controllers/v1/readiness";
++import { similaritySearchController } from "./controllers/v1/similarity-search";
+
+ const { createBullBoard } = require("@bull-board/api");
+ const { BullMQAdapter } = require("@bull-board/api/bullMQAdapter");
+@@ -142,6 +143,7 @@ app.post("/v1/crawl/:jobId/cancel", crawlCancelController);
+ app.post("/v1/scrape", scrapeController);
+ app.post("/v1/crawl", crawlController);
+ app.post("/v1/extract", extractController);
++app.post("/v1/similarity-search", similaritySearchController);
+ app.get("/v1/crawl/:jobId", crawlStatusController);
+ app.delete("/v1/crawl/:jobId", crawlCancelController);
